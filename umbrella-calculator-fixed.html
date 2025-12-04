@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Υπολογιστής Κατασκευής Ομπρέλας | Umbrella Fabrication Calculator</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+  <div id="root"></div>
+  
+  <script type="text/babel">
+    const { useState } = React;
+
+    function App() {
+      const [width, setWidth] = useState('3.00');
+      const [height, setHeight] = useState('3.00');
+      const [poleDiameter, setPoleDiameter] = useState('48');
+      const [poleHeight, setPoleHeight] = useState('2.75');
+      const [offsetCm, setOffsetCm] = useState(0);
+      const [darkMode, setDarkMode] = useState(true);
+      const [history, setHistory] = useState([]);
+      const [testName, setTestName] = useState('');
+
+      // Hub offsets based on pole diameter (in meters)
+      const hubOffsets = {
+        '42': 0.015,
+        '48': 0.022,
+        '60': 0.016,
+        '90': 0.020
+      };
+
+      // Base Hub travel data (in meters)
+      const hubTravelBase = {
+        '2.75': { retracted: 0.72, opened: 2.12 },
+        '2.90': { retracted: 0.87, opened: 2.27 }
+      };
+
+      // Opening angles in degrees
+      const openingAngles = {
+        '2.5': 80,
+        '3.0': 75,
+        '3.5': 80,
+        '4.0': 80
+      };
+
+      const calculateFabricTriangle = (baseMeters) => {
+        const FABRIC_HEIGHT = 1.645;
+        const OVERLAP_FLAP = 0.25;
+        
+        const A = { x: 0, y: 0 };
+        const B = { x: baseMeters, y: 0 };
+        const G = { x: baseMeters / 2, y: FABRIC_HEIGHT };
+        
+        const AB = baseMeters;
+        const GA = Math.sqrt(Math.pow(G.x - A.x, 2) + Math.pow(G.y - A.y, 2));
+        const GB = Math.sqrt(Math.pow(G.x - B.x, 2) + Math.pow(G.y - B.y, 2));
+        
+        const angleAtA = Math.atan2(G.y - A.y, G.x - A.x) * (180 / Math.PI);
+        const angleAtB = 180 - Math.atan2(G.y - B.y, G.x - B.x) * (180 / Math.PI);
+        const angleAtG = 180 - angleAtA - angleAtB;
+        
+        return {
+          base: AB,
+          height: FABRIC_HEIGHT,
+          overlapFlap: OVERLAP_FLAP,
+          totalHeight: FABRIC_HEIGHT + OVERLAP_FLAP,
+          sides: { AB, GA, GB },
+          angles: { atA: angleAtA, atB: angleAtB, atG: angleAtG },
+          vertices: { A, B, G }
+        };
+      };
+
+      const solveGeometry = (ribLength, angleDeg, poleH, travelOpen, travelClosed) => {
+        const vOpen = poleH - travelOpen;
+        const vClosed = poleH - travelClosed;
+        
+        const thetaOpen = angleDeg * (Math.PI / 180);
+        const thetaClosed = 5 * (Math.PI / 180);
+        
+        const numerator = Math.pow(vClosed, 2) - Math.pow(vOpen, 2);
+        const denominator = (2 * vClosed) - (2 * vOpen * Math.cos(thetaOpen));
+        
+        const holePosition = numerator / denominator;
+        const stretcherLength = vClosed - holePosition;
+        
+        if (holePosition < 0 || holePosition > ribLength) {
+          console.warn(`⚠️ Hole position ${(holePosition*100).toFixed(1)}cm is outside rib length ${(ribLength*100).toFixed(1)}cm`);
+        }
+        
+        if (stretcherLength < 0.05) {
+          console.warn(`⚠️ Stretcher length ${(stretcherLength*100).toFixed(1)}cm is too short`);
+        }
+        
+        const holeVertOpen = holePosition * Math.cos(thetaOpen);
+        const holeHorizOpen = holePosition * Math.sin(thetaOpen);
+        const stretcherCalcOpen = Math.sqrt(
+          Math.pow(holeVertOpen - vOpen, 2) + Math.pow(holeHorizOpen, 2)
+        );
+        
+        const stretcherError = Math.abs(stretcherCalcOpen - stretcherLength);
+        if (stretcherError > 0.01) {
+          console.warn(`⚠️ Stretcher length mismatch: calculated ${(stretcherCalcOpen*100).toFixed(1)}cm vs ${(stretcherLength*100).toFixed(1)}cm`);
+        }
+
+        return {
+          holePosition: holePosition, 
+          stretcherLength: stretcherLength,
+          _debug: {
+            vOpen: vOpen,
+            vClosed: vClosed,
+            thetaOpen: angleDeg,
+            stretcherVerification: stretcherCalcOpen,
+            error: stretcherError
+          }
+        };
+      };
+
+      const calculate = () => {
+        const W = parseFloat(width);
+        const H = parseFloat(height);
+        const poleH = parseFloat(poleHeight);
+        const travelBase = hubTravelBase[poleHeight];
+        const offset = hubOffsets[poleDiameter];
+
+        const currentOpenHeight = travelBase.opened + (offsetCm / 100);
+
+        const isRectangular = Math.abs(W - H) > 0.01;
+        const sizeKey = W.toFixed(1);
+        const mainAngle = openingAngles[sizeKey] || 75;
+        const mainAngleRad = (mainAngle * Math.PI) / 180;
+
+        const halfW = W / 2;
+        const halfH = H / 2;
+
+        const cornerDistH = Math.sqrt(Math.pow(halfW, 2) + Math.pow(halfH, 2)) - offset;
+        const longRibLen = cornerDistH / Math.sin(mainAngleRad);
+
+        const longGeo = solveGeometry(
+          longRibLen, 
+          mainAngle, 
+          poleH, 
+          currentOpenHeight, 
+          travelBase.retracted
+        );
+
+        let result = {
+          type: isRectangular ? 'rectangular' : 'square',
+          hubHeight: (currentOpenHeight * 100).toFixed(1),
+          hubTravel: ((currentOpenHeight - travelBase.retracted) * 100).toFixed(1),
+          mainAngle: mainAngle,
+          longRib: (longRibLen * 100).toFixed(1),
+          longRibHole: (longGeo.holePosition * 100).toFixed(1),
+          longStretcher: (longGeo.stretcherLength * 100).toFixed(1),
+        };
+
+        const verticalDrop = cornerDistH / Math.tan(mainAngleRad);
+
+        if (isRectangular) {
+          const medDistH = Math.max(halfW, halfH) - offset;
+          const medAngleRad = Math.atan(medDistH / verticalDrop); 
+          const medRibLen = medDistH / Math.sin(medAngleRad);
+          const medGeo = solveGeometry(medRibLen, medAngleRad * (180/Math.PI), poleH, currentOpenHeight, travelBase.retracted);
+
+          const shortDistH = Math.min(halfW, halfH) - offset;
+          const shortAngleRad = Math.atan(shortDistH / verticalDrop);
+          const shortRibLen = shortDistH / Math.sin(shortAngleRad);
+          const shortGeo = solveGeometry(shortRibLen, shortAngleRad * (180/Math.PI), poleH, currentOpenHeight, travelBase.retracted);
+
+          result = {
+            ...result,
+            mediumRib: (medRibLen * 100).toFixed(1),
+            mediumRibHole: (medGeo.holePosition * 100).toFixed(1),
+            mediumStretcher: (medGeo.stretcherLength * 100).toFixed(1),
+            shortRib: (shortRibLen * 100).toFixed(1),
+            shortRibHole: (shortGeo.holePosition * 100).toFixed(1),
+            shortStretcher: (shortGeo.stretcherLength * 100).toFixed(1),
+          };
+
+        } else {
+          const sideDistH = halfW - offset;
+          const sideAngleRad = Math.atan(sideDistH / verticalDrop);
+          const shortRibLen = sideDistH / Math.sin(sideAngleRad);
+          const shortGeo = solveGeometry(shortRibLen, sideAngleRad * (180/Math.PI), poleH, currentOpenHeight, travelBase.retracted);
+
+          result = {
+            ...result,
+            shortRib: (shortRibLen * 100).toFixed(1),
+            shortRibHole: (shortGeo.holePosition * 100).toFixed(1),
+            shortStretcher: (shortGeo.stretcherLength * 100).toFixed(1),
+          };
+        }
+
+        const fabricSlantHeight = Math.sqrt(Math.pow(halfW, 2) + Math.pow(verticalDrop, 2));
+        const FABRIC_HEIGHT = 1.645;
+        
+        const fabricCompatibility = Math.abs(fabricSlantHeight - FABRIC_HEIGHT) / FABRIC_HEIGHT;
+        if (fabricCompatibility > 0.15) {
+          console.warn(`⚠️ FABRIC MISMATCH: Frame geometry suggests ${(fabricSlantHeight*100).toFixed(1)}cm fabric height, but using fixed ${(FABRIC_HEIGHT*100).toFixed(1)}cm`);
+        }
+        
+        if (isRectangular) {
+          const fabricWidth = calculateFabricTriangle(W);
+          const fabricHeight = calculateFabricTriangle(H);
+          result.fabric = {
+            panelWidth: {
+              base: (fabricWidth.base * 100).toFixed(1),
+              height: (fabricWidth.height * 100).toFixed(1),
+              overlapFlap: (fabricWidth.overlapFlap * 100).toFixed(1),
+              totalHeight: (fabricWidth.totalHeight * 100).toFixed(1),
+              sideGA: (fabricWidth.sides.GA * 100).toFixed(1),
+              sideGB: (fabricWidth.sides.GB * 100).toFixed(1),
+              angleA: fabricWidth.angles.atA.toFixed(2),
+              angleB: fabricWidth.angles.atB.toFixed(2),
+              angleG: fabricWidth.angles.atG.toFixed(2),
+              quantity: 2
+            },
+            panelHeight: {
+              base: (fabricHeight.base * 100).toFixed(1),
+              height: (fabricHeight.height * 100).toFixed(1),
+              overlapFlap: (fabricHeight.overlapFlap * 100).toFixed(1),
+              totalHeight: (fabricHeight.totalHeight * 100).toFixed(1),
+              sideGA: (fabricHeight.sides.GA * 100).toFixed(1),
+              sideGB: (fabricHeight.sides.GB * 100).toFixed(1),
+              angleA: fabricHeight.angles.atA.toFixed(2),
+              angleB: fabricHeight.angles.atB.toFixed(2),
+              angleG: fabricHeight.angles.atG.toFixed(2),
+              quantity: 2
+            }
+          };
+        } else {
+          const fabric = calculateFabricTriangle(W);
+          result.fabric = {
+            panel: {
+              base: (fabric.base * 100).toFixed(1),
+              height: (fabric.height * 100).toFixed(1),
+              overlapFlap: (fabric.overlapFlap * 100).toFixed(1),
+              totalHeight: (fabric.totalHeight * 100).toFixed(1),
+              sideGA: (fabric.sides.GA * 100).toFixed(1),
+              sideGB: (fabric.sides.GB * 100).toFixed(1),
+              angleA: fabric.angles.atA.toFixed(2),
+              angleB: fabric.angles.atB.toFixed(2),
+              angleG: fabric.angles.atG.toFixed(2),
+              quantity: 4
+            }
+          };
+        }
+
+        const validation = {
+          fabricCompatible: fabricCompatibility < 0.15,
+          fabricMismatch: (fabricCompatibility * 100).toFixed(1),
+          suggestedFabricHeight: (fabricSlantHeight * 100).toFixed(1),
+          holeValid: {
+            long: longGeo.holePosition > 0 && longGeo.holePosition < longRibLen,
+            medium: isRectangular ? (result.mediumRibHole / 100) < (result.mediumRib / 100) : true,
+            short: (result.shortRibHole / 100) < (result.shortRib / 100)
+          },
+          stretcherValid: {
+            long: longGeo.stretcherLength > 0.05 && longGeo.stretcherLength < 3.0,
+            medium: true,
+            short: true
+          },
+          travelDistance: ((currentOpenHeight - travelBase.retracted) * 100).toFixed(1),
+          travelValid: (currentOpenHeight - travelBase.retracted) > 0.5 && (currentOpenHeight - travelBase.retracted) < 2.0,
+          allValid: function() {
+            return this.fabricCompatible && 
+                   this.holeValid.long && this.holeValid.short &&
+                   this.stretcherValid.long && this.stretcherValid.short &&
+                   this.travelValid;
+          }
+        };
+        
+        result.validation = validation;
+        
+        if (!validation.allValid()) {
+          console.warn('⚠️ UMBRELLA DESIGN HAS ISSUES:');
+          if (!validation.fabricCompatible) {
+            console.warn(`  - Fabric height mismatch: ${validation.fabricMismatch}% (suggested: ${validation.suggestedFabricHeight}cm)`);
+          }
+          if (!validation.holeValid.long || !validation.holeValid.short) {
+            console.warn('  - Hole position outside rib length');
+          }
+          if (!validation.stretcherValid.long || !validation.stretcherValid.short) {
+            console.warn('  - Stretcher length impractical');
+          }
+          if (!validation.travelValid) {
+            console.warn(`  - Runner travel distance ${validation.travelDistance}cm is outside practical range (50-200cm)`);
+          }
+        }
+
+        return result;
+      };
+
+      const results = calculate();
+
+      const FabricTriangleSVG = ({ fabricData, label, color }) => {
+        const base = parseFloat(fabricData.base);
+        const height = parseFloat(fabricData.height);
+        const overlapFlap = parseFloat(fabricData.overlapFlap);
+        const sideGA = parseFloat(fabricData.sideGA);
+        const sideGB = parseFloat(fabricData.sideGB);
+        
+        const scale = 280 / base;
+        const scaledBase = base * scale;
+        const scaledHeight = height * scale;
+        const scaledFlap = overlapFlap * scale;
+        
+        const svgWidth = 320;
+        const svgHeight = scaledHeight + scaledFlap + 80;
+        
+        const padding = 20;
+        const flapBottom = svgHeight - padding;
+        const A = { x: padding, y: flapBottom - scaledFlap };
+        const B = { x: padding + scaledBase, y: flapBottom - scaledFlap };
+        const G = { x: padding + scaledBase / 2, y: flapBottom - scaledFlap - scaledHeight };
+        
+        return (
+          <svg width={svgWidth} height={svgHeight} className="mx-auto">
+            <defs>
+              <pattern id={`grid-${label}`} width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M 20 0 L 0 0 0 20" fill="none" stroke={darkMode ? '#374151' : '#e5e7eb'} strokeWidth="0.5"/>
+              </pattern>
+            </defs>
+            <rect width={svgWidth} height={svgHeight} fill={`url(#grid-${label})`} />
+            
+            <rect
+              x={A.x}
+              y={A.y}
+              width={scaledBase}
+              height={scaledFlap}
+              fill={color}
+              fillOpacity="0.15"
+              stroke={color}
+              strokeWidth="2"
+              strokeDasharray="5,5"
+            />
+            
+            <text 
+              x={padding + scaledBase / 2} 
+              y={A.y + scaledFlap / 2} 
+              fill={darkMode ? '#fbbf24' : '#f59e0b'} 
+              fontSize="12" 
+              fontWeight="bold" 
+              textAnchor="middle"
+            >
+              Overlap Flap: {overlapFlap.toFixed(0)} cm
+            </text>
+            
+            <polygon 
+              points={`${A.x},${A.y} ${B.x},${B.y} ${G.x},${G.y}`}
+              fill={color}
+              fillOpacity="0.2"
+              stroke={color}
+              strokeWidth="3"
+              strokeLinejoin="round"
+            />
+            
+            <circle cx={A.x} cy={A.y} r="5" fill={color} />
+            <circle cx={B.x} cy={B.y} r="5" fill={color} />
+            <circle cx={G.x} cy={G.y} r="5" fill={color} />
+            
+            <text x={A.x - 15} y={A.y + 5} fill={darkMode ? '#fff' : '#000'} fontSize="14" fontWeight="bold">A</text>
+            <text x={B.x + 10} y={B.y + 5} fill={darkMode ? '#fff' : '#000'} fontSize="14" fontWeight="bold">B</text>
+            <text x={G.x} y={G.y - 10} fill={darkMode ? '#fff' : '#000'} fontSize="14" fontWeight="bold" textAnchor="middle">G</text>
+            
+            <line x1={A.x} y1={A.y + 15} x2={B.x} y2={B.y + 15} stroke={darkMode ? '#9ca3af' : '#6b7280'} strokeWidth="1" />
+            <line x1={A.x} y1={A.y + 10} x2={A.x} y2={A.y + 20} stroke={darkMode ? '#9ca3af' : '#6b7280'} strokeWidth="1" />
+            <line x1={B.x} y1={B.y + 10} x2={B.x} y2={B.y + 20} stroke={darkMode ? '#9ca3af' : '#6b7280'} strokeWidth="1" />
+            <text x={(A.x + B.x) / 2} y={A.y + 30} fill={darkMode ? '#9ca3af' : '#6b7280'} fontSize="11" textAnchor="middle" fontWeight="bold">
+              {base.toFixed(1)} cm
+            </text>
+            
+            <line x1={G.x} y1={G.y} x2={G.x} y2={A.y} stroke={darkMode ? '#fbbf24' : '#f59e0b'} strokeWidth="1" strokeDasharray="4,4" />
+            <text x={G.x + 10} y={(G.y + A.y) / 2} fill={darkMode ? '#fbbf24' : '#f59e0b'} fontSize="11" fontWeight="bold">
+              {height.toFixed(1)} cm
+            </text>
+            
+            <text 
+              x={(A.x + G.x) / 2 - 20} 
+              y={(A.y + G.y) / 2} 
+              fill={color} 
+              fontSize="11" 
+              fontWeight="bold"
+            >
+              {sideGA.toFixed(1)} cm
+            </text>
+            
+            <text 
+              x={(B.x + G.x) / 2 + 20} 
+              y={(B.y + G.y) / 2} 
+              fill={color} 
+              fontSize="11" 
+              fontWeight="bold"
+            >
+              {sideGB.toFixed(1)} cm
+            </text>
+            
+            <text x={A.x + 15} y={A.y - 10} fill={darkMode ? '#a78bfa' : '#8b5cf6'} fontSize="10" fontWeight="bold">
+              {fabricData.angleA}°
+            </text>
+            <text x={B.x - 30} y={B.y - 10} fill={darkMode ? '#a78bfa' : '#8b5cf6'} fontSize="10" fontWeight="bold">
+              {fabricData.angleB}°
+            </text>
+            <text x={G.x} y={G.y + 15} fill={darkMode ? '#a78bfa' : '#8b5cf6'} fontSize="10" fontWeight="bold" textAnchor="middle">
+              {fabricData.angleG}°
+            </text>
+          </svg>
+        );
+      };
+
+      const saveTest = () => {
+        if (!testName.trim()) {
+          alert('Παρακαλώ εισάγετε όνομα δοκιμής / Please enter a test name');
+          return;
+        }
+        const testData = {
+          name: testName,
+          timestamp: new Date().toLocaleString(),
+          inputs: { width, height, poleDiameter, poleHeight, offsetCm },
+          results: results
+        };
+        setHistory([...history, testData]);
+        setTestName('');
+      };
+
+      const exportAsText = () => {
+        let text = 'UMBRELLA FABRICATION SHEET\n==========================\n\n';
+        history.forEach((test, i) => {
+          text += `JOB: ${test.name} (${test.timestamp})\n`;
+          text += `SIZE: ${test.inputs.width}x${test.inputs.height}m | POLE: ${test.inputs.poleHeight}m\n`;
+          text += `TRAVEL ADJUSTMENT: ${test.inputs.offsetCm > 0 ? '+' : ''}${test.inputs.offsetCm}cm\n`;
+          text += '--------------------------\n';
+          text += `Long Rib: ${test.results.longRib}cm | Hole: ${test.results.longRibHole}cm | Stretcher: ${test.results.longStretcher}cm\n`;
+          if(test.results.mediumRib) {
+            text += `Med Rib:  ${test.results.mediumRib}cm | Hole: ${test.results.mediumRibHole}cm | Stretcher: ${test.results.mediumStretcher}cm\n`;
+          }
+          text += `Short Rib: ${test.results.shortRib}cm | Hole: ${test.results.shortRibHole}cm | Stretcher: ${test.results.shortStretcher}cm\n\n`;
+        });
+        const blob = new Blob([text], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'umbrella-cutting-list.txt';
+        a.click();
+      };
+
+      return (
+        <div className={`min-h-screen ${darkMode ? 'bg-gray-900' : 'bg-gray-50'} p-8 transition-colors duration-300 font-sans`}>
+          <div className="max-w-5xl mx-auto">
+            <div className={`${darkMode ? 'bg-black border border-gray-800' : 'bg-white'} rounded-xl shadow-2xl p-8`}>
+
+              <div className="flex justify-between items-center mb-8 border-b border-gray-700 pb-6">
+                <div>
+                  <h1 className={`text-3xl font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                    Υπολογιστής Κατασκευής
+                  </h1>
+                  <p className={`${darkMode ? 'text-blue-400' : 'text-blue-600'} text-sm font-medium mt-1`}>
+                    Precise Fabrication Calculator
+                  </p>
+                </div>
+                <button onClick={() => setDarkMode(!darkMode)} className={`p-3 rounded-full ${darkMode ? 'bg-gray-800 text-yellow-400' : 'bg-gray-100 text-gray-600'}`}>
+                  {darkMode ? '☀️' : '🌙'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-8">
+                <div className="space-y-2">
+                  <label className="text-xs uppercase tracking-wider font-bold text-gray-500">Πλάτος (m) / Width</label>
+                  <input type="number" step="0.01" value={width} onChange={(e) => setWidth(e.target.value)}
+                    className={`w-full p-3 rounded-lg font-mono text-lg ${darkMode ? 'bg-gray-900 text-white border-gray-700' : 'bg-gray-50 border-gray-200'} border outline-none`} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs uppercase tracking-wider font-bold text-gray-500">Ύψος (m) / Height</label>
+                  <input type="number" step="0.01" value={height} onChange={(e) => setHeight(e.target.value)}
+                    className={`w-full p-3 rounded-lg font-mono text-lg ${darkMode ? 'bg-gray-900 text-white border-gray-700' : 'bg-gray-50 border-gray-200'} border outline-none`} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs uppercase tracking-wider font-bold text-gray-500">Φ Σωλήνα / Pole Dia</label>
+                  <select value={poleDiameter} onChange={(e) => setPoleDiameter(e.target.value)}
+                    className={`w-full p-3 rounded-lg font-mono ${darkMode ? 'bg-gray-900 text-white border-gray-700' : 'bg-gray-50 border-gray-200'} border outline-none`}>
+                    <option value="42">Φ42</option>
+                    <option value="48">Φ48</option>
+                    <option value="60">Φ60</option>
+                    <option value="90">Φ90</option>
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs uppercase tracking-wider font-bold text-gray-500">Ύψος Σωλήνα / Pole Height</label>
+                  <select value={poleHeight} onChange={(e) => setPoleHeight(e.target.value)}
+                    className={`w-full p-3 rounded-lg font-mono ${darkMode ? 'bg-gray-900 text-white border-gray-700' : 'bg-gray-50 border-gray-200'} border outline-none`}>
+                    <option value="2.75">2.75m</option>
+                    <option value="2.90">2.90m</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className={`mb-8 p-6 rounded-xl border ${darkMode ? 'bg-gray-900 border-gray-700' : 'bg-blue-50 border-blue-100'}`}>
+                <div className="flex justify-between items-center mb-4">
+                  <div>
+                    <h3 className={`font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Ρύθμιση Ύψους Δρομέα / Fine-Tune Runner Height</h3>
+                    <p className="text-xs text-gray-500">Ρυθμίστε που σταματά ο δρομέας για αλλαγή μόχλευσης</p>
+                  </div>
+                  <div className={`text-2xl font-mono font-bold ${offsetCm > 0 ? 'text-green-500' : offsetCm < 0 ? 'text-red-500' : 'text-gray-500'}`}>
+                    {offsetCm > 0 ? '+' : ''}{offsetCm} cm
+                  </div>
+                </div>
+                <input 
+                  type="range" 
+                  min="-15" 
+                  max="15" 
+                  step="1" 
+                  value={offsetCm} 
+                  onChange={(e) => setOffsetCm(Number(e.target.value))}
+                  className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                />
+                <div className="flex justify-between text-xs text-gray-500 mt-2">
+                  <span>Χαμηλότερα / Lower (-15cm)</span>
+                  <span>Κανονικό / Standard</span>
+                  <span>Ψηλότερα / Higher (+15cm)</span>
+                </div>
+                <div className="mt-4 text-center text-xs font-mono text-gray-500">
+                  Ύψος Δρομέα από Έδαφος / Runner Height: <span className={darkMode ? "text-white font-bold" : "text-gray-900 font-bold"}>{results.hubHeight} cm</span>
+                </div>
+              </div>
+
+              <div className={`mb-8 p-6 rounded-xl border ${darkMode ? 'bg-gradient-to-br from-purple-900/20 to-pink-900/20 border-purple-700' : 'bg-gradient-to-br from-purple-50 to-pink-50 border-purple-200'}`}>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="text-3xl">✂️</div>
+                  <div>
+                    <h3 className={`text-xl font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Σχέδιο Κοπής Υφάσματος / Fabric Cutting Pattern</h3>
+                    <p className="text-xs text-gray-500">Σταθερό ύψος: 165cm + 25cm επικάλυψη / Fixed height: 165cm + 25cm overlap flap</p>
+                  </div>
+                </div>
+                
+                {results.fabric.panel ? (
+                  <div className={`p-5 rounded-lg ${darkMode ? 'bg-black/40' : 'bg-white/60'} border ${darkMode ? 'border-purple-600' : 'border-purple-300'}`}>
+                    <div className="flex justify-between items-center mb-4">
+                      <span className={`font-bold ${darkMode ? 'text-purple-300' : 'text-purple-700'}`}>Τετράγωνο Πάνελ / Square Panel</span>
+                      <span className={`px-3 py-1 rounded-full text-xs font-bold ${darkMode ? 'bg-purple-600 text-white' : 'bg-purple-200 text-purple-800'}`}>
+                        Κόψτε {results.fabric.panel.quantity} κομμάτια / Cut {results.fabric.panel.quantity} pieces
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <div className="text-xs text-gray-500">Base (AB)</div>
+                          <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panel.base} cm</div>
+                        </div>
+                        <div>
+                          <div className="text-xs text-gray-500">Height</div>
+                          <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panel.height} cm</div>
+                        </div>
+                        <div>
+                          <div className="text-xs text-gray-500">Side (GA/GB)</div>
+                          <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panel.sideGA} cm</div>
+                        </div>
+                        <div>
+                          <div className="text-xs text-gray-500">Apex Angle</div>
+                          <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panel.angleG}°</div>
+                        </div>
+                      </div>
+                      <div className={`${darkMode ? 'bg-gray-900/50' : 'bg-white'} rounded-lg p-4`}>
+                        <FabricTriangleSVG 
+                          fabricData={results.fabric.panel} 
+                          label="square" 
+                          color="#a855f7"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className={`p-5 rounded-lg ${darkMode ? 'bg-black/40' : 'bg-white/60'} border ${darkMode ? 'border-purple-600' : 'border-purple-300'}`}>
+                      <div className="flex justify-between items-center mb-4">
+                        <span className={`font-bold ${darkMode ? 'text-purple-300' : 'text-purple-700'}`}>Πάνελ Πλάτους / Width Panel</span>
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${darkMode ? 'bg-purple-600 text-white' : 'bg-purple-200 text-purple-800'}`}>
+                          Κόψτε {results.fabric.panelWidth.quantity} κομμάτια / Cut {results.fabric.panelWidth.quantity} pieces
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <div className="text-xs text-gray-500">Base (AB)</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelWidth.base} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Height</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelWidth.height} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Side (GA/GB)</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelWidth.sideGA} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Apex Angle</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelWidth.angleG}°</div>
+                          </div>
+                        </div>
+                        <div className={`${darkMode ? 'bg-gray-900/50' : 'bg-white'} rounded-lg p-4`}>
+                          <FabricTriangleSVG 
+                            fabricData={results.fabric.panelWidth} 
+                            label="width" 
+                            color="#a855f7"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className={`p-5 rounded-lg ${darkMode ? 'bg-black/40' : 'bg-white/60'} border ${darkMode ? 'border-pink-600' : 'border-pink-300'}`}>
+                      <div className="flex justify-between items-center mb-4">
+                        <span className={`font-bold ${darkMode ? 'text-pink-300' : 'text-pink-700'}`}>Πάνελ Ύψους / Height Panel</span>
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${darkMode ? 'bg-pink-600 text-white' : 'bg-pink-200 text-pink-800'}`}>
+                          Κόψτε {results.fabric.panelHeight.quantity} κομμάτια / Cut {results.fabric.panelHeight.quantity} pieces
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <div className="text-xs text-gray-500">Base (AB)</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelHeight.base} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Height</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelHeight.height} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Side (GA/GB)</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelHeight.sideGA} cm</div>
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-500">Apex Angle</div>
+                            <div className={`text-lg font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{results.fabric.panelHeight.angleG}°</div>
+                          </div>
+                        </div>
+                        <div className={`${darkMode ? 'bg-gray-900/50' : 'bg-white'} rounded-lg p-4`}>
+                          <FabricTriangleSVG 
+                            fabricData={results.fabric.panelHeight} 
+                            label="height" 
+                            color="#ec4899"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-6">            
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {[
+                    { title: "Μπανέλα Γωνίας (Μεγάλη) / Corner Rib (Long)", len: results.longRib, hole: results.longRibHole, str: results.longStretcher, color: 'blue' },
+                    results.type === 'rectangular' ? 
+                      { title: "Μπανέλα Πλευράς A (Μεσαία) / Side A Rib (Medium)", len: results.mediumRib, hole: results.mediumRibHole, str: results.mediumStretcher, color: 'purple' } : null,
+                    { title: results.type === 'rectangular' ? "Μπανέλα Πλευράς B (Μικρή) / Side B Rib (Short)" : "Μπανέλα Πλευράς (Μικρή) / Side Rib (Short)", 
+                      len: results.shortRib, hole: results.shortRibHole, str: results.shortStretcher, color: 'teal' }
+                  ].filter(Boolean).map((item, idx) => (
+                    <div key={idx} className={`relative overflow-hidden rounded-xl p-6 ${darkMode ? 'bg-gray-900' : 'bg-gray-50'} border ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
+                      <div className={`absolute top-0 left-0 w-1 h-full bg-${item.color}-500`}></div>
+                      <h3 className={`text-sm font-bold uppercase tracking-wider mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>{item.title}</h3>
+
+                      <div className="space-y-4">
+                        <div>
+                          <div className="text-xs text-gray-500 mb-1">Συνολικό Μήκος Κοπής / Total Cut Length</div>
+                          <div className={`text-3xl font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{item.len} <span className="text-sm text-gray-500">cm</span></div>
+                        </div>
+
+                        <div className={`p-3 rounded-lg ${darkMode ? 'bg-black/30' : 'bg-gray-200/50'}`}>
+                          <div className="flex justify-between items-end mb-2">
+                            <span className="text-xs text-gray-500">Τρύπα Διάτρησης Στα / Drill Hole At</span>
+                            <span className={`font-mono font-bold ${darkMode ? 'text-yellow-400' : 'text-blue-700'}`}>{item.hole} cm</span>
+                          </div>
+                          <div className="w-full bg-gray-700 h-1 rounded-full overflow-hidden">
+                            <div className="bg-yellow-500 h-full" style={{ width: `${(item.hole/item.len)*100}%` }}></div>
+                          </div>
+                          <div className="text-[10px] text-gray-500 mt-1 text-right">Από Πάνω Μεντεσέ / From Top Hinge</div>
+                        </div>
+
+                        <div className="flex justify-between items-center border-t border-gray-800 pt-3">
+                          <span className="text-xs text-gray-500">Μήκος Στηρίγματος / Stretcher Length</span>
+                          <span className={`font-mono font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{item.str} cm</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-8 pt-8 border-t border-gray-800 flex gap-4">
+                <input 
+                  type="text" 
+                  placeholder="Όνομα Δοκιμής (π.χ. Πελάτης Χ) / Test Name (e.g. Customer X)" 
+                  value={testName}
+                  onChange={(e) => setTestName(e.target.value)}
+                  className={`flex-1 px-4 py-3 rounded-lg ${darkMode ? 'bg-gray-900 text-white border-gray-700' : 'bg-gray-50 border-gray-200'} border outline-none`}
+                />
+                <button onClick={saveTest} className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors">
+                  Αποθήκευση / Save
+                </button>
+                <button onClick={exportAsText} className="px-6 py-3 bg-gray-700 hover:bg-gray-600 text-white font-bold rounded-lg transition-colors">
+                  Εξαγωγή / Export
+                </button>
+              </div>
+
+              {history.length > 0 && (
+                <div className="mt-8">
+                  <div className="flex gap-2 overflow-x-auto pb-2">
+                    {history.map((h, i) => (
+                      <div key={i} className={`flex-shrink-0 p-3 rounded-lg w-48 ${darkMode ? 'bg-gray-900' : 'bg-gray-100'}`}>
+                        <div className={`font-bold truncate ${darkMode ? 'text-white' : 'text-black'}`}>{h.name}</div>
+                        <div className="text-xs text-gray-500">{h.inputs.offsetCm !== 0 ? `Μετατόπιση: ${h.inputs.offsetCm}cm` : 'Κανονικό'}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // Mount the app
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
